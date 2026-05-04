@@ -1,8 +1,30 @@
 use std::path::{Path, PathBuf};
 
-use hd_fpv_osd_font_tool::prelude::*;
+use hd_fpv_osd_font_tool::{osd::bin_file, prelude::*};
 
 use crate::osd::{font_variant::FontVariant, tile_indices::TileIndex};
+
+/// Loads extra font pages (`_3.bin`, `_4.bin`) for fonts that have more than 512 tiles, e.g. DJI O3
+/// with 4-page Betaflight fonts. Missing files are silently ignored.
+fn load_extra_pages(dir: &Path, tile_kind: tile::Kind, ident: Option<&str>) -> Vec<Tile> {
+	let ident_part = ident.map(|s| format!("_{s}")).unwrap_or_default();
+	let kind_part = if matches!(tile_kind, tile::Kind::HD) { "_hd" } else { "" };
+	let mut extra = Vec::new();
+	for suffix in ["_3", "_4"] {
+		let path = dir.join(format!("font{ident_part}{kind_part}{suffix}.bin"));
+		if !path.exists() {
+			continue;
+		}
+		match bin_file::load(&path) {
+			Ok(tiles) => {
+				log::info!("loaded extra font page: {} ({} tiles)", path.display(), tiles.len());
+				extra.extend(tiles);
+			},
+			Err(error) => log::warn!("failed to load extra font page {}: {error}", path.display()),
+		}
+	}
+	extra
+}
 
 pub struct FontDir(PathBuf);
 
@@ -23,10 +45,14 @@ impl FontDir {
 	) -> Result<Vec<Tile>, bin_file::LoadError> {
 		#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 		let tile_count = bin_file::TILE_COUNT as u16;
-		match max_used_tile_index {
-			max_index if max_index <= tile_count => bin_file::load_base_norm(&self.0, tile_kind, ident),
-			_ => bin_file::load_extended_norm(&self.0, tile_kind, ident),
+		let mut tiles = match max_used_tile_index {
+			max_index if max_index <= tile_count => bin_file::load_base_norm(&self.0, tile_kind, ident)?,
+			_ => bin_file::load_extended_norm(&self.0, tile_kind, ident)?,
+		};
+		if max_used_tile_index as usize > tiles.len() {
+			tiles.extend(load_extra_pages(&self.0, tile_kind, ident));
 		}
+		Ok(tiles)
 	}
 
 	/// Loads tiles from the font directory for the given tile kind and font variant, with fallback to generic font if specific font is missing.
