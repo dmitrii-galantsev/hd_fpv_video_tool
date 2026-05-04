@@ -2,6 +2,7 @@ use std::{
 	borrow::{Borrow, Cow},
 	io::{Error as IOError, Read, Seek, SeekFrom},
 	path::{Path, PathBuf},
+	sync::atomic::{AtomicU32, Ordering},
 };
 
 use byte_struct::{ByteStruct, ByteStructLen, ByteStructUnspecifiedByteOrder};
@@ -12,6 +13,7 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use thiserror::Error;
 
+use super::DIMENSIONS;
 use crate::{
 	osd::{
 		Dimensions, FontVariant, Kind, TileIndex, TileIndices,
@@ -21,7 +23,16 @@ use crate::{
 	video::FrameIndex as VideoFrameIndex,
 };
 
-use super::DIMENSIONS;
+/// OSD-to-video fps used by [`FrameRaw::frame_index`], stored as `fps * 1000` so fractional rates
+/// (e.g. 59.94 -> 59940) can be represented atomically. Defaults to 60.000 fps to preserve the
+/// original behavior when callers don't override it.
+static OSD_VIDEO_FPS_MILLI: AtomicU32 = AtomicU32::new(60_000);
+
+pub fn set_osd_video_fps(fps: f64) {
+	#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+	let fps_milli = (fps * 1_000.0).round().max(1.0) as u32;
+	OSD_VIDEO_FPS_MILLI.store(fps_milli, Ordering::Relaxed);
+}
 
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -90,8 +101,9 @@ pub struct FrameRaw {
 impl FrameRaw {
 	#[must_use]
 	pub fn frame_index(&self) -> VideoFrameIndex {
+		let fps_milli = OSD_VIDEO_FPS_MILLI.load(Ordering::Relaxed);
 		#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-		let result = (f64::from(self.frame_timestamp) * 60.0 / 1_000.0).round() as VideoFrameIndex;
+		let result = (f64::from(self.frame_timestamp) * f64::from(fps_milli) / 1_000_000.0).round() as VideoFrameIndex;
 		result
 	}
 }

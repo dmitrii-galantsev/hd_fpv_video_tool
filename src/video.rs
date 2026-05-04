@@ -333,8 +333,6 @@ pub enum TranscodeVideoError {
 	DrawFrameOverlayError(DrawFrameOverlayError),
 	#[error("failed to get input video details")]
 	FailedToGetInputVideoDetails(VideoProbingError),
-	#[error("it is only possible to burn the OSD on 60FPS videos, given video is {0:.1}FPS")]
-	CanOnlyBurnOSDOn60FPSVideo(f64),
 	#[error("requested to fix audio but input has no audio stream")]
 	RequestedAudioFixingButInputHasNoAudio,
 	#[error("input video file does not exist")]
@@ -641,11 +639,9 @@ pub async fn transcode_burn_osd<P: AsRef<Path>>(
 		hw_acceleration.to_string().to_lowercase()
 	);
 
-	if video_info.frame_rate().numerator() != 60 || video_info.frame_rate().denominator() != 1 {
-		return Err(TranscodeVideoError::CanOnlyBurnOSDOn60FPSVideo(
-			f64::from(video_info.frame_rate().numerator()) / f64::from(video_info.frame_rate().denominator()),
-		));
-	}
+	let video_fps = f64::from(video_info.frame_rate().numerator()) / f64::from(video_info.frame_rate().denominator());
+	log::info!("using video frame rate {video_fps:.3}fps for OSD timestamp -> frame mapping");
+	crate::osd::wsa::file::set_osd_video_fps(video_fps);
 
 	let osd_scaling = Scaling::try_from_osd_args(osd_args.osd_scaling_args(), video_info.resolution())?;
 	let mut osd_file = osd::file::open(osd_file_path)?;
@@ -709,7 +705,11 @@ pub async fn transcode_burn_osd<P: AsRef<Path>>(
 			args.start_end().start(),
 			args.start_end().end(),
 		)
-		.add_stdin_input(osd_overlay_resolution, 60)
+		.add_stdin_input(osd_overlay_resolution, {
+			#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+			let fps = video_fps.round().max(1.0) as u16;
+			fps
+		})
 		.unwrap()
 		.add_complex_filter(&video_filter)
 		.add_mapping("[vo]")
